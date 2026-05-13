@@ -29,6 +29,36 @@ import type {
 import { renderSql } from "./sql";
 import { generateMockRows } from "./mockResults";
 
+const TERMINAL_STATUSES: ReadonlySet<AmcExecutionStatus> = new Set([
+  "SUCCEEDED",
+  "FAILED",
+  "REJECTED",
+  "CANCELLED",
+  "TIMED_OUT",
+]);
+
+/**
+ * AMC error sub-classes for caller branching. REJECTED is customer-caused
+ * (bad SQL, missing paid feature, privacy violation) — never retry. FAILED
+ * with ERROR_SYSTEM or ERROR_PUBLISHING is retriable; ERROR_PROCESSING is
+ * usually data-volume related and warrants a query-rewrite, not a retry.
+ */
+export class AmcRejectedError extends Error {
+  constructor(public exec: AmcExecution) {
+    super(`AMC REJECTED: ${exec.errorMessage ?? "unknown"}`);
+    this.name = "AmcRejectedError";
+  }
+}
+export class AmcFailedError extends Error {
+  constructor(
+    public exec: AmcExecution,
+    public retriable: boolean,
+  ) {
+    super(`AMC ${exec.status}${exec.statusReason ? ` (${exec.statusReason})` : ""}: ${exec.errorMessage ?? "unknown"}`);
+    this.name = "AmcFailedError";
+  }
+}
+
 class MockAmcAdapter implements AmcAdapter {
   async submit(workflowId: string, params: AmcQueryParams): Promise<AmcExecution> {
     return {
@@ -121,12 +151,20 @@ class HttpAmcAdapter implements AmcAdapter {
     const body: Record<string, unknown> = {
       sqlQuery,
       timeWindowType: params.timeWindowType ?? "EXPLICIT",
+      idempotencyKey: params.idempotencyKey ?? crypto.randomUUID(),
+      ignoreDataGaps: params.ignoreDataGaps ?? true,
+      workflowExecutionTimeoutSeconds: params.timeoutSeconds ?? 6 * 60 * 60,
     };
+    if (params.aggregationThresholds) {
+      // Per ammpy: these signal AMC to emit threshold metadata columns.
+      body.filteredReasonColumn = "a_filtered_reason";
+      body.filteredMetricsDiscriminatorColumn = "a_filtered";
+      body.distinctUserCountColumn = "a_distinct_user_count";
+    }
     if ((body.timeWindowType as string) === "EXPLICIT") {
       if (!params.startDate || !params.endDate) {
         throw new Error("EXPLICIT time window requires startDate and endDate");
       }
-      // AMC expects ISO-8601 timestamps; treat dates as inclusive day boundaries.
       body.timeWindowStart = `${params.startDate}T00:00:00`;
       body.timeWindowEnd = `${params.endDate}T00:00:00`;
     }
@@ -157,6 +195,7 @@ class HttpAmcAdapter implements AmcAdapter {
     if (!res.ok) throw new Error(`AMC poll failed (${res.status}): ${await res.text()}`);
     const data = (await res.json()) as {
       status: AmcExecutionStatus;
+      statusReason?: string;
       createdTime?: string;
       endTime?: string;
       message?: string;
@@ -166,6 +205,7 @@ class HttpAmcAdapter implements AmcAdapter {
       workflowId: "",
       instanceId,
       status: data.status,
+      statusReason: data.statusReason as AmcExecution["statusReason"],
       submittedAt: data.createdTime ?? new Date().toISOString(),
       completedAt: data.endTime,
       errorMessage: data.message,
@@ -203,15 +243,19 @@ class HttpAmcAdapter implements AmcAdapter {
     const exec = await this.submit(workflowId, params);
     let status = exec;
     const start = Date.now();
-    while (status.status === "PENDING" || status.status === "RUNNING") {
+    while (!TERMINAL_STATUSES.has(status.status)) {
       if (Date.now() - start > this.pollTimeoutMs) {
         throw new Error(`AMC execution ${exec.executionId} timed out after ${this.pollTimeoutMs}ms`);
       }
       await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       status = await this.poll(exec.executionId, params.instanceId);
     }
+    if (status.status === "REJECTED") throw new AmcRejectedError(status);
+    if (status.status === "CANCELLED") throw new AmcFailedError(status, false);
+    if (status.status === "TIMED_OUT") throw new AmcFailedError(status, true);
     if (status.status === "FAILED") {
-      throw new Error(`AMC execution failed: ${status.errorMessage ?? "unknown"}`);
+      const retriable = status.statusReason === "ERROR_SYSTEM" || status.statusReason === "ERROR_PUBLISHING";
+      throw new AmcFailedError(status, retriable);
     }
     const result = await this.fetch<TRow>(exec.executionId, params.instanceId);
     return { ...result, workflowId };

@@ -1,18 +1,39 @@
 /**
- * AMC workflow execution lifecycle.
+ * AMC workflow execution lifecycle. Sourced from
+ * AdsMosaicWorkflowExecutionModel/.../WorkflowExecutionStatus.kt
  *
- * Real AMC Reporting API submits a SQL workflow against an advertiser-scoped
- * instance, returns an executionId, then transitions through
- * PENDING -> RUNNING -> SUCCEEDED | FAILED. Results arrive as JSON or written
- * to S3.
+ * Non-terminal: PENDING, RUNNING.
+ * Terminal:     SUCCEEDED, FAILED, REJECTED, CANCELLED, TIMED_OUT.
+ *
+ * REJECTED ≠ FAILED — REJECTED indicates the query was rejected before
+ * compute (invalid SQL, privacy violation, table not enabled on instance,
+ * data gap with ignoreDataGaps=false). Those error messages are
+ * customer-visible by design.
  */
-export type AmcExecutionStatus = "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED";
+export type AmcExecutionStatus =
+  | "PENDING"
+  | "RUNNING"
+  | "SUCCEEDED"
+  | "FAILED"
+  | "REJECTED"
+  | "CANCELLED"
+  | "TIMED_OUT";
+
+/**
+ * Sub-reason for FAILED status. Sourced from
+ * AdsMosaicWorkflowExecutionModel/.../WorkflowExecutionStatusReason.kt
+ */
+export type AmcExecutionStatusReason =
+  | "ERROR_SYSTEM"
+  | "ERROR_PROCESSING"
+  | "ERROR_PUBLISHING";
 
 export type AmcExecution = {
   executionId: string;
   workflowId: string;
   instanceId: string;
   status: AmcExecutionStatus;
+  statusReason?: AmcExecutionStatusReason;
   submittedAt: string;
   completedAt?: string;
   rowCount?: number;
@@ -44,6 +65,29 @@ export type AmcQueryParams = {
    * Values are SQL-escaped by the client.
    */
   bindings?: Record<string, string | number | boolean>;
+  /**
+   * Idempotency token (UUID v4). AMC API standards require this on create
+   * endpoints; reusing the same key within 10 minutes returns the original
+   * execution rather than creating a duplicate. Auto-generated if omitted.
+   */
+  idempotencyKey?: string;
+  /**
+   * When true, AMC returns the aggregation-threshold metadata columns
+   * (a_filtered, a_filtered_reason, a_distinct_user_count) alongside the
+   * SELECT output. Required to distinguish "no data" from "privacy
+   * suppressed" SUCCEEDED rows.
+   */
+  aggregationThresholds?: boolean;
+  /**
+   * If true, AMC fails the query when source data has gaps in the window.
+   * Default false matches ammpy default (gap-tolerant).
+   */
+  ignoreDataGaps?: boolean;
+  /**
+   * If false, AMC fails the query when source data has gaps. Default true.
+   */
+  /** Query-level timeout in seconds. Default 6h (matches ammpy default). */
+  timeoutSeconds?: number;
 };
 
 export type AmcWorkflowResult<TRow> = {
