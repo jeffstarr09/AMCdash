@@ -39,9 +39,11 @@ export function generateMockRows(workflowId: string, instanceId: string): unknow
       return generateFrequency(rng);
     case "channel_overlap":
       return generateOverlap(rng);
-    case "polk_matchback":
+    case "experian_matchback":
     case "first_party_matchback":
       return generateMatchback(rng, workflowId);
+    case "your_garage_intent":
+      return generateYourGarage(rng);
     default:
       return [];
   }
@@ -136,6 +138,22 @@ function generateOverlap(rng: () => number): ChannelOverlapRow[] {
       both_channels_users: both,
     },
   ];
+}
+
+function generateYourGarage(rng: () => number) {
+  const tiers: Array<"High" | "Medium" | "Low"> = ["High", "Medium", "Low"];
+  const shares = [0.18, 0.42, 0.4];
+  const totalGarageUsers = 2_400_000;
+  return tiers.map((intent_tier, i) => {
+    const in_market_users = Math.round(totalGarageUsers * shares[i] * (0.9 + rng() * 0.2));
+    const exposure_rate = Number((75 - i * 18 + rng() * 6).toFixed(1));
+    return {
+      intent_tier,
+      in_market_users,
+      exposed_users: Math.round((in_market_users * exposure_rate) / 100),
+      exposure_rate,
+    };
+  });
 }
 
 function generateMatchback(rng: () => number, workflowId: string): MatchbackRow[] {

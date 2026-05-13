@@ -50,7 +50,7 @@ export async function buildSnapshotFromAmc(
   advertiserId: string,
   rangeDays: number,
   instanceId: string,
-  salesSource: SalesSource = "polk",
+  salesSource: SalesSource = "experian",
 ): Promise<AmcSnapshot> {
   const client = getAmcClient();
   const endDate = new Date();
@@ -67,7 +67,9 @@ export async function buildSnapshotFromAmc(
   const matchbackWorkflow =
     salesSource === "first_party"
       ? WORKFLOW_IDS.first_party_matchback
-      : WORKFLOW_IDS.polk_matchback;
+      : salesSource === "your_garage"
+        ? WORKFLOW_IDS.your_garage_intent
+        : WORKFLOW_IDS.experian_matchback;
 
   const [daily, paths, freq, overlap, _matchback] = await Promise.all([
     client.run<DailyPerfRow>(WORKFLOW_IDS.daily_performance, params),

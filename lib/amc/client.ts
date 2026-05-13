@@ -1,23 +1,32 @@
 /**
- * AMC client. Two adapters:
+ * AMC client. Two adapters share the same interface:
  *
- *  - MockAmcAdapter: returns deterministic seeded results, no network. Used
- *    in local dev and on Vercel preview deploys where no AMC creds exist.
+ *  - MockAmcAdapter: deterministic seeded results, no network. Default in
+ *    local dev and on the Vercel preview deploy.
  *
- *  - HttpAmcAdapter: skeleton for the real Amazon Ads / AMC Reporting API.
- *    Submit -> poll -> fetch lifecycle, with backoff. The auth + token
- *    refresh hooks are intentionally left as TODOs that resolve to your
- *    secret store (Secrets Manager in the recommended AWS-native stack).
+ *  - HttpAmcAdapter: Amazon Ads Reporting API. Wire `getAccessToken()` to
+ *    your token store (Secrets Manager via STS in the AWS-native stack) and
+ *    `loadTemplate()` to a workflow ID -> .sql string loader.
  *
- * The dashboard reads from `getAmcClient()` so swapping adapters is a single
- * env flag (AMC_ADAPTER=mock|http).
+ * Selected via env: AMC_ADAPTER=mock|http.
+ *
+ * API contract reference:
+ *   POST  /amc/reporting/{instanceId}/workflowExecutions
+ *   GET   /amc/reporting/{instanceId}/workflowExecutions/{executionId}
+ *   GET   /amc/reporting/{instanceId}/workflowExecutions/{executionId}/downloadUrls
+ * Required headers:
+ *   Amazon-Advertising-API-ClientId
+ *   Amazon-Advertising-API-Scope (profile/entity ID)
+ *   Authorization: Bearer <LWA access token>
  */
 import type {
   AmcAdapter,
   AmcExecution,
+  AmcExecutionStatus,
   AmcQueryParams,
   AmcWorkflowResult,
 } from "./types";
+import { renderSql } from "./sql";
 import { generateMockRows } from "./mockResults";
 
 class MockAmcAdapter implements AmcAdapter {
@@ -63,59 +72,149 @@ class MockAmcAdapter implements AmcAdapter {
   }
 }
 
-/**
- * Real AMC adapter — skeleton. To complete:
- *   1. Wire `getAccessToken()` to Secrets Manager + LWA refresh-token flow.
- *   2. Load .sql templates (Node `fs.readFile` server-side; for edge, bundle
- *      via a build step that emits them as strings).
- *   3. Submit via POST https://advertising-api.amazon.com/amc/reporting/{instanceId}/workflowExecutions
- *      with header `Amazon-Advertising-API-ClientId` + Bearer token.
- *   4. Poll GET .../workflowExecutions/{executionId} until status terminal.
- *   5. Fetch GET .../workflowExecutions/{executionId}/downloadUrls -> S3 CSV.
- */
-class HttpAmcAdapter implements AmcAdapter {
-  constructor(
-    private readonly clientId: string,
-    private readonly getAccessToken: (instanceId: string) => Promise<string>,
-    private readonly baseUrl = "https://advertising-api.amazon.com",
-  ) {}
+type HttpAmcAdapterDeps = {
+  clientId: string;
+  /** Returns a fresh access token for the given AMC instance */
+  getAccessToken: (instanceId: string) => Promise<string>;
+  /** Resolves the LWA profile/entity ID for the scope header */
+  getScope: (instanceId: string) => Promise<string>;
+  /** Loads a workflow's SQL template body by ID */
+  loadTemplate: (workflowId: string) => Promise<string>;
+  /** Parses a result CSV (signed URL body) into rows */
+  parseCsv: (csvText: string) => Promise<Record<string, unknown>[]>;
+  baseUrl?: string;
+  /** Polling cadence in ms. AMC executions take 15+ min; 30s is the floor. */
+  pollIntervalMs?: number;
+  /** Hard cap on poll loop. Matches ammpy default 6h. */
+  pollTimeoutMs?: number;
+};
 
-  private async authHeaders(instanceId: string): Promise<HeadersInit> {
-    const token = await this.getAccessToken(instanceId);
+class HttpAmcAdapter implements AmcAdapter {
+  private readonly baseUrl: string;
+  private readonly pollIntervalMs: number;
+  private readonly pollTimeoutMs: number;
+
+  constructor(private readonly deps: HttpAmcAdapterDeps) {
+    this.baseUrl = deps.baseUrl ?? "https://advertising-api.amazon.com";
+    this.pollIntervalMs = deps.pollIntervalMs ?? 30_000;
+    this.pollTimeoutMs = deps.pollTimeoutMs ?? 6 * 60 * 60 * 1000;
+  }
+
+  private async headers(instanceId: string): Promise<Record<string, string>> {
+    const [token, scope] = await Promise.all([
+      this.deps.getAccessToken(instanceId),
+      this.deps.getScope(instanceId),
+    ]);
     return {
       Authorization: `Bearer ${token}`,
-      "Amazon-Advertising-API-ClientId": this.clientId,
+      "Amazon-Advertising-API-ClientId": this.deps.clientId,
+      "Amazon-Advertising-API-Scope": scope,
       "Content-Type": "application/json",
+      Accept: "application/json",
     };
   }
 
   async submit(workflowId: string, params: AmcQueryParams): Promise<AmcExecution> {
-    // TODO: Load SQL template, substitute bindings, POST to AMC.
-    throw new Error("HttpAmcAdapter.submit not yet implemented");
+    const template = await this.deps.loadTemplate(workflowId);
+    const sqlQuery = renderSql(template, params.bindings);
+
+    const body: Record<string, unknown> = {
+      sqlQuery,
+      timeWindowType: params.timeWindowType ?? "EXPLICIT",
+    };
+    if ((body.timeWindowType as string) === "EXPLICIT") {
+      if (!params.startDate || !params.endDate) {
+        throw new Error("EXPLICIT time window requires startDate and endDate");
+      }
+      // AMC expects ISO-8601 timestamps; treat dates as inclusive day boundaries.
+      body.timeWindowStart = `${params.startDate}T00:00:00`;
+      body.timeWindowEnd = `${params.endDate}T00:00:00`;
+    }
+
+    const res = await fetch(`${this.baseUrl}/amc/reporting/${params.instanceId}/workflowExecutions`, {
+      method: "POST",
+      headers: await this.headers(params.instanceId),
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      throw new Error(`AMC submit failed (${res.status}): ${await res.text()}`);
+    }
+    const data = (await res.json()) as { workflowExecutionId: string; status?: AmcExecutionStatus };
+    return {
+      executionId: data.workflowExecutionId,
+      workflowId,
+      instanceId: params.instanceId,
+      status: data.status ?? "PENDING",
+      submittedAt: new Date().toISOString(),
+    };
   }
 
   async poll(executionId: string, instanceId: string): Promise<AmcExecution> {
-    throw new Error("HttpAmcAdapter.poll not yet implemented");
+    const res = await fetch(
+      `${this.baseUrl}/amc/reporting/${instanceId}/workflowExecutions/${executionId}`,
+      { headers: await this.headers(instanceId) },
+    );
+    if (!res.ok) throw new Error(`AMC poll failed (${res.status}): ${await res.text()}`);
+    const data = (await res.json()) as {
+      status: AmcExecutionStatus;
+      createdTime?: string;
+      endTime?: string;
+      message?: string;
+    };
+    return {
+      executionId,
+      workflowId: "",
+      instanceId,
+      status: data.status,
+      submittedAt: data.createdTime ?? new Date().toISOString(),
+      completedAt: data.endTime,
+      errorMessage: data.message,
+    };
   }
 
   async fetch<TRow>(executionId: string, instanceId: string): Promise<AmcWorkflowResult<TRow>> {
-    throw new Error("HttpAmcAdapter.fetch not yet implemented");
+    const res = await fetch(
+      `${this.baseUrl}/amc/reporting/${instanceId}/workflowExecutions/${executionId}/downloadUrls`,
+      { headers: await this.headers(instanceId) },
+    );
+    if (!res.ok) {
+      throw new Error(`AMC downloadUrls failed (${res.status}): ${await res.text()}`);
+    }
+    const { downloadUrls } = (await res.json()) as { downloadUrls: string[] };
+    const all: Record<string, unknown>[] = [];
+    for (const url of downloadUrls) {
+      const blob = await fetch(url);
+      if (!blob.ok) throw new Error(`AMC result fetch failed (${blob.status})`);
+      const text = await blob.text();
+      const rows = await this.deps.parseCsv(text);
+      all.push(...rows);
+    }
+    return {
+      workflowId: "",
+      executionId,
+      instanceId,
+      rows: all as unknown as TRow[],
+      rowCount: all.length,
+      fetchedAt: new Date().toISOString(),
+    };
   }
 
   async run<TRow>(workflowId: string, params: AmcQueryParams): Promise<AmcWorkflowResult<TRow>> {
     const exec = await this.submit(workflowId, params);
     let status = exec;
     const start = Date.now();
-    const timeoutMs = 10 * 60 * 1000;
     while (status.status === "PENDING" || status.status === "RUNNING") {
-      if (Date.now() - start > timeoutMs) throw new Error(`AMC execution ${exec.executionId} timed out`);
-      await new Promise((r) => setTimeout(r, 5000));
+      if (Date.now() - start > this.pollTimeoutMs) {
+        throw new Error(`AMC execution ${exec.executionId} timed out after ${this.pollTimeoutMs}ms`);
+      }
+      await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       status = await this.poll(exec.executionId, params.instanceId);
     }
     if (status.status === "FAILED") {
       throw new Error(`AMC execution failed: ${status.errorMessage ?? "unknown"}`);
     }
-    return this.fetch<TRow>(exec.executionId, params.instanceId);
+    const result = await this.fetch<TRow>(exec.executionId, params.instanceId);
+    return { ...result, workflowId };
   }
 }
 
@@ -127,8 +226,20 @@ export function getAmcClient(): AmcAdapter {
   if (adapter === "http") {
     const clientId = process.env.AMC_CLIENT_ID;
     if (!clientId) throw new Error("AMC_CLIENT_ID required when AMC_ADAPTER=http");
-    _client = new HttpAmcAdapter(clientId, async () => {
-      throw new Error("Wire getAccessToken() to your secret store");
+    _client = new HttpAmcAdapter({
+      clientId,
+      getAccessToken: async () => {
+        throw new Error("Wire getAccessToken() to Secrets Manager / LWA refresh flow");
+      },
+      getScope: async () => {
+        throw new Error("Wire getScope() to per-instance profile lookup");
+      },
+      loadTemplate: async () => {
+        throw new Error("Wire loadTemplate() to your SQL template loader");
+      },
+      parseCsv: async () => {
+        throw new Error("Wire parseCsv() to your CSV parser (e.g., csv-parse)");
+      },
     });
   } else {
     _client = new MockAmcAdapter();

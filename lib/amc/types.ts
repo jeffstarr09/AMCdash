@@ -19,13 +19,30 @@ export type AmcExecution = {
   errorMessage?: string;
 };
 
+/**
+ * AMC's time window contract. The Reporting API accepts either a named window
+ * type or EXPLICIT with start/end timestamps. We use EXPLICIT so range
+ * selection in the UI maps 1:1.
+ */
+export type AmcTimeWindowType =
+  | "MOST_RECENT_DAY"
+  | "MOST_RECENT_WEEK"
+  | "CURRENT_MONTH"
+  | "PREVIOUS_MONTH"
+  | "EXPLICIT";
+
 export type AmcQueryParams = {
   instanceId: string;
-  /** YYYY-MM-DD */
-  startDate: string;
-  /** YYYY-MM-DD, exclusive */
-  endDate: string;
-  /** Workflow-specific params bound to :paramName placeholders in the SQL */
+  /** YYYY-MM-DD (inclusive); ignored unless timeWindowType=EXPLICIT */
+  startDate?: string;
+  /** YYYY-MM-DD (exclusive); ignored unless timeWindowType=EXPLICIT */
+  endDate?: string;
+  timeWindowType?: AmcTimeWindowType;
+  /**
+   * Template substitutions applied client-side BEFORE submission. AMC does
+   * not support :param placeholders server-side — we render the final SQL.
+   * Values are SQL-escaped by the client.
+   */
   bindings?: Record<string, string | number | boolean>;
 };
 
@@ -38,16 +55,30 @@ export type AmcWorkflowResult<TRow> = {
   fetchedAt: string;
 };
 
-/** Sales source feeding the matchback workflow */
-export type SalesSource = "polk" | "first_party" | "on_amazon_signals";
+/**
+ * Sales source for the matchback workflow.
+ *  - experian: paid feature, Experian Vehicle Purchase Insights (Polk-equiv)
+ *  - your_garage: paid feature, Amazon Your Garage on-Amazon intent signals
+ *  - first_party: dealer DMS upload via AMC Audiences API
+ */
+export type SalesSource = "experian" | "your_garage" | "first_party";
 
 export type SalesSourceConfig = {
   source: SalesSource;
-  /** Polk: SFTP drop bucket. 1P: dashboard-uploaded CSV in S3. OAS: n/a. */
+  /** 1P only: dashboard-uploaded CSV in S3. */
   s3InputUri?: string;
-  /** Hashing salt rotated quarterly */
+  /** 1P only: hashing salt version for audit log. */
   hashSaltVersion?: string;
 };
+
+/**
+ * LWA scopes required for each surface. Configured on the LWA app and
+ * granted by the agency/advertiser during OAuth consent.
+ */
+export const LWA_SCOPES = {
+  reporting: "advertising::campaign_management",
+  audiences: "advertising::audiences",
+} as const;
 
 export type AdvertiserContext = {
   agencyId: string;

@@ -20,19 +20,28 @@ export const WORKFLOW_IDS = {
   path_to_purchase: "path_to_purchase",
   frequency_distribution: "frequency_distribution",
   channel_overlap: "channel_overlap",
-  polk_matchback: "polk_matchback",
+  experian_matchback: "experian_matchback",
   first_party_matchback: "first_party_matchback",
+  your_garage_intent: "your_garage_intent",
 } as const;
 
 export type WorkflowId = (typeof WORKFLOW_IDS)[keyof typeof WORKFLOW_IDS];
+
+export type YourGarageIntentRow = {
+  intent_tier: "High" | "Medium" | "Low";
+  in_market_users: number;
+  exposed_users: number;
+  exposure_rate: number;
+};
 
 export type WorkflowRowMap = {
   daily_performance: DailyPerfRow;
   path_to_purchase: PathToPurchaseRow;
   frequency_distribution: FrequencyRow;
   channel_overlap: ChannelOverlapRow;
-  polk_matchback: MatchbackRow;
+  experian_matchback: MatchbackRow;
   first_party_matchback: MatchbackRow;
+  your_garage_intent: YourGarageIntentRow;
 };
 
 export type WorkflowDefinition<K extends WorkflowId> = {
@@ -61,14 +70,18 @@ export const WORKFLOWS: { [K in WorkflowId]: WorkflowDefinition<K> } = {
     id: "channel_overlap",
     sqlFile: "workflows/channel_overlap.sql",
   },
-  polk_matchback: {
-    id: "polk_matchback",
-    sqlFile: "workflows/polk_matchback.sql",
+  experian_matchback: {
+    id: "experian_matchback",
+    sqlFile: "workflows/experian_matchback.sql",
     defaultBindings: { lookback_days: 30 },
   },
   first_party_matchback: {
     id: "first_party_matchback",
     sqlFile: "workflows/first_party_matchback.sql",
     defaultBindings: { lookback_days: 14 },
+  },
+  your_garage_intent: {
+    id: "your_garage_intent",
+    sqlFile: "workflows/your_garage_intent.sql",
   },
 };
