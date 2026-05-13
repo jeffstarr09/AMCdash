@@ -216,6 +216,40 @@ function generateOverlap(rng: () => number, totalReach: number): ChannelOverlap 
   return { dspOnly, sponsoredOnly, both };
 }
 
+function generateExperian(rng: () => number, totalReach: number, totalSales: number) {
+  const exposedTotal = Math.round(totalReach * (0.55 + rng() * 0.15));
+  const unexposedTotal = Math.round(exposedTotal * (1.4 + rng() * 0.4));
+  const exposedConversionRate = Number((1.2 + rng() * 0.9).toFixed(2));
+  const unexposedConversionRate = Number((0.4 + rng() * 0.25).toFixed(2));
+  const exposedBuyers = Math.max(totalSales, Math.round((exposedTotal * exposedConversionRate) / 100));
+  const unexposedBuyers = Math.round((unexposedTotal * unexposedConversionRate) / 100);
+  const liftPct = Number((((exposedConversionRate / unexposedConversionRate) - 1) * 100).toFixed(1));
+  return {
+    exposedBuyers,
+    unexposedBuyers,
+    exposedConversionRate,
+    unexposedConversionRate,
+    liftPct,
+  };
+}
+
+function generateYourGarage(rng: () => number, totalReach: number) {
+  const tiers: Array<"High" | "Medium" | "Low"> = ["High", "Medium", "Low"];
+  const shares = [0.18, 0.42, 0.4];
+  const baseExposure = [78, 56, 31];
+  const totalInMarket = Math.round(totalReach * (1.8 + rng() * 0.6));
+  return tiers.map((tier, i) => {
+    const inMarketUsers = Math.round(totalInMarket * shares[i] * (0.9 + rng() * 0.2));
+    const exposureRate = Number((baseExposure[i] + rng() * 8 - 4).toFixed(1));
+    return {
+      tier,
+      inMarketUsers,
+      exposedUsers: Math.round((inMarketUsers * exposureRate) / 100),
+      exposureRate,
+    };
+  });
+}
+
 export function getSnapshot(agencyId: string, advertiserId: string, rangeDays = 30): AmcSnapshot {
   const agency = AGENCIES.find((a) => a.id === agencyId) ?? AGENCIES[0];
   const advertiser = agency.advertisers.find((a) => a.id === advertiserId) ?? agency.advertisers[0];
@@ -255,6 +289,8 @@ export function getSnapshot(agencyId: string, advertiserId: string, rangeDays = 
     paths: generatePaths(rng, totals.sales),
     frequency: generateFrequency(rng, totals.reach),
     overlap: generateOverlap(rng, totals.reach),
+    experian: generateExperian(rng, totals.reach, totals.sales),
+    yourGarage: generateYourGarage(rng, totals.reach),
     totals: {
       ...totals,
       roas: Number(roas.toFixed(2)),

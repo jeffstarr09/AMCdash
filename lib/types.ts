@@ -56,6 +56,21 @@ export type ChannelOverlap = {
   both: number;
 };
 
+export type ExperianMatchback = {
+  exposedBuyers: number;
+  unexposedBuyers: number;
+  exposedConversionRate: number;
+  unexposedConversionRate: number;
+  liftPct: number;
+};
+
+export type YourGarageTier = {
+  tier: "High" | "Medium" | "Low";
+  inMarketUsers: number;
+  exposedUsers: number;
+  exposureRate: number;
+};
+
 export type AmcSnapshot = {
   agency: Agency;
   advertiser: Advertiser;
@@ -66,6 +81,8 @@ export type AmcSnapshot = {
   paths: PathToPurchase[];
   frequency: FrequencyBucket[];
   overlap: ChannelOverlap;
+  experian: ExperianMatchback;
+  yourGarage: YourGarageTier[];
   totals: {
     impressions: number;
     reach: number;

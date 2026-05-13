@@ -11,6 +11,8 @@ import { RegionTable } from "@/components/charts/RegionTable";
 import { FrequencyChart } from "@/components/charts/FrequencyChart";
 import { ChannelOverlapChart } from "@/components/charts/ChannelOverlap";
 import { PathTable } from "@/components/charts/PathTable";
+import { ExperianMatchbackPanel } from "@/components/charts/ExperianMatchback";
+import { YourGarageIntentPanel } from "@/components/charts/YourGarageIntent";
 import { AGENCIES, getSnapshot } from "@/lib/mockData";
 import { fmtCompact, fmtPct, fmtUsd, fmtUsdCompact } from "@/lib/format";
 
@@ -126,6 +128,13 @@ export default function DashboardPage() {
             testDrives={totals.testDrives}
             sales={totals.sales}
           />
+        </section>
+
+        <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2">
+            <ExperianMatchbackPanel data={snapshot.experian} />
+          </div>
+          <YourGarageIntentPanel data={snapshot.yourGarage} />
         </section>
 
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">

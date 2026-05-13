@@ -24,9 +24,11 @@ import type {
   ChannelOverlapRow,
   DailyPerfRow,
   FrequencyRow,
+  MatchbackRow,
   PathToPurchaseRow,
   SalesSource,
 } from "./types";
+import type { YourGarageIntentRow } from "./workflows";
 
 const MODELS_BY_BRAND: Record<string, { model: string; segment: ModelPerformance["segment"] }[]> = {
   Toyota: [
@@ -64,19 +66,24 @@ export async function buildSnapshotFromAmc(
     endDate: endDate.toISOString().slice(0, 10),
   };
 
-  const matchbackWorkflow =
-    salesSource === "first_party"
-      ? WORKFLOW_IDS.first_party_matchback
-      : salesSource === "your_garage"
-        ? WORKFLOW_IDS.your_garage_intent
-        : WORKFLOW_IDS.experian_matchback;
-
-  const [daily, paths, freq, overlap, _matchback] = await Promise.all([
+  // Experian + Your Garage are paid features — when not enabled on the
+  // instance, the calls will fail with table-not-found and we degrade
+  // gracefully. The 1P matchback runs only when explicitly chosen.
+  const [daily, paths, freq, overlap, experianRes, yourGarageRes] = await Promise.all([
     client.run<DailyPerfRow>(WORKFLOW_IDS.daily_performance, params),
     client.run<PathToPurchaseRow>(WORKFLOW_IDS.path_to_purchase, params),
     client.run<FrequencyRow>(WORKFLOW_IDS.frequency_distribution, params),
     client.run<ChannelOverlapRow>(WORKFLOW_IDS.channel_overlap, params),
-    client.run(matchbackWorkflow, params),
+    salesSource === "first_party"
+      ? client.run<MatchbackRow>(WORKFLOW_IDS.first_party_matchback, params)
+      : client.run<MatchbackRow>(WORKFLOW_IDS.experian_matchback, {
+          ...params,
+          bindings: { lookback_days: 30 },
+        }),
+    client.run<YourGarageIntentRow>(WORKFLOW_IDS.your_garage_intent, {
+      ...params,
+      bindings: { brand: "" },
+    }),
   ]);
 
   const agency = AGENCIES.find((a) => a.id === agencyId) ?? AGENCIES[0];
@@ -162,6 +169,22 @@ export async function buildSnapshotFromAmc(
     both: overlapRow.both_channels_users,
   };
 
+  const experianRow = experianRes.rows[0];
+  const experian = {
+    exposedBuyers: experianRow?.exposed_buyers ?? 0,
+    unexposedBuyers: experianRow?.unexposed_buyers ?? 0,
+    exposedConversionRate: experianRow?.exposed_conversion_rate ?? 0,
+    unexposedConversionRate: experianRow?.unexposed_conversion_rate ?? 0,
+    liftPct: experianRow?.lift_pct ?? 0,
+  };
+
+  const yourGarage = yourGarageRes.rows.map((r) => ({
+    tier: r.intent_tier,
+    inMarketUsers: r.in_market_users,
+    exposedUsers: r.exposed_users,
+    exposureRate: r.exposure_rate,
+  }));
+
   const roas = totals.spend ? totals.revenue / totals.spend : 0;
   const cpl = totals.leads ? totals.spend / totals.leads : 0;
   const cpa = totals.sales ? totals.spend / totals.sales : 0;
@@ -178,6 +201,8 @@ export async function buildSnapshotFromAmc(
     paths: pathsOut,
     frequency,
     overlap: overlapOut,
+    experian,
+    yourGarage,
     totals: {
       ...totals,
       roas: Number(roas.toFixed(2)),
